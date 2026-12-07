@@ -1,137 +1,188 @@
-# Technical Architecture Document (Living Draft)
+# Technical Architecture Document — Sorcerous (Phase 0 Locked)
 
 > [!NOTE]
-> This is a living document capturing our technical principles, subsystem architecture, and engineering tradeoffs for **Sorcerous** (Godot 4 + `Zylann/godot_voxel` destructible-planet sorcery game).
+> All core architectural decisions and engineering principles are locked for Phase 0. This document defines the Godot 4 system architecture, performance budgets, and risk mitigations for **Sorcerous**.
 
-## 1. Baseline Proposal Analysis
+## 1. Locked Technology Stack
 
-The initial technical concept proposes **Godot 4 + `Zylann/godot_voxel`** with smooth SDF meshing and GPU-accelerated debris. Below is a critical evaluation of what is **solid** vs. where the **hidden engineering traps** live.
-
-### ✅ Strong Foundations (Validated)
-- **Skipping Godot CSG**: Correct. Runtime boolean CSG recomputes meshes and collision on the CPU synchronously and collapses under repeated large-scale destruction.
-- **Smooth SDF Voxels (`godot_voxel` + Transvoxel)**: Correct. Smooth isosurface extraction gives organic craters, overhangs, raised bastions, and trenches rather than Minecraft blocks, with built-in multithreaded chunk meshing.
-- **Hybrid Terrain + Ephemeral Debris**: Correct. Separating persistent world geometry (voxels) from transient spectacle (`GPUParticles3D` rock chunks + pooled `RigidBody3D` boulders) keeps memory and physics budgets bounded.
-- **Layered Core Architecture**: Concentric Crust / Mantle / Nucleus structure gives both gameplay progression and a natural boundary against falling into an infinite void.
-
-### ⚠️ Hidden Traps & Engineering Risks to Solve
-> [!WARNING]
-> Several details in the baseline text will break down at 60 FPS unless explicitly engineered around:
-
-1. **Per-Frame Beam Carving Bottleneck**:
-   - Calling `VoxelTool` SDF subtraction *every frame* along a moving beam triggers continuous chunk dirtying, Transvoxel remeshing, and physics trimesh re-cooking across multiple chunks/LODs.
-   - **Principle Needed**: Decouple visual beam feedback (instant decals/particles/glow) from voxel geometry edits; throttle/batch SDF beam carves to a fixed cadence (e.g., 10–15 Hz or distance-stepped capsules) and budget chunk remeshes per frame.
-2. **Collision Cooking & Physics Engine Choice**:
-   - Legacy Godot Physics 3D struggles with rapid concave trimesh updates and high-speed rigidbodies.
-   - **Principle Needed**: Target **Jolt Physics** (native in Godot 4.4+) and evaluate collision LOD/deferred collision updates for distant edits.
-3. **Crater Material & Visual Readability**:
-   - Pure SDF subtraction exposes bare geometry unless we also paint material weights/metadata (e.g., scorched crust / cooling magma / raised arcane stone) via `godot_voxel` texture channels or radial/depth-based triplanar shaders.
-4. **Floating Islands / Disconnected Voxel Mass**:
-   - Arbitrary SDF carving naturally creates floating chunks of terrain when players blast through the base of a mountain or arch.
-   - **Decision Pending (Branch 4)**: Embrace floating debris as stylized magical gravity anomalies, run localized flood-fill pruning, or convert small disconnected masses into rigidbodies.
-5. **`Area3D` Point Gravity vs. Custom Spherical Kinematics**:
-   - `Area3D` point gravity is convenient for `RigidBody3D` debris, but `CharacterBody3D` high-speed flight/dashing and camera orientation suffer from pole singularities (gimbal lock) and abrupt gravity transitions if driven naively.
-   - **Principle Needed**: Custom radial gravity vector math + quaternion-based local-up slerping for characters/cameras; `Area3D` (or custom force integrator) reserved for debris.
-6. **`godot_voxel` Distribution Model (Custom Module vs. GDExtension)**:
-   - Custom C++ engine module = maximum performance & full API stability, but requires custom Godot editor + export templates.
-   - GDExtension = works with standard Godot binaries, easier onboarding/CI, slightly different performance/feature constraints.
+| Layer | Locked Choice | Rationale |
+| :--- | :--- | :--- |
+| **Game Engine** | **Godot 4.4+** (Forward+ Renderer) | Native Jolt Physics support, strong compute/shader support for Dark Anime HDR bloom, screen-space outlines, and atmosphere scattering. |
+| **Voxel Terrain** | **Prebuilt `Zylann/godot_voxel` Custom Engine Module** | Zero GDExtension marshalling overhead on SDF queries/edits, mature `VoxelLodTerrain` + `VoxelMesherTransvoxel` + `VoxelGeneratorGraph`, official prebuilt binaries & export templates. |
+| **Physics Engine** | **Jolt Physics** | Far superior handling of dynamic concave terrain mesh cooking, high-speed projectiles, and pooled `RigidBody3D` debris compared to legacy Godot Physics 3D. |
+| **Scripting** | **Strictly-Typed GDScript** | Maximum iteration speed and native `Resource` ergonomics for the modular Spellbook; C++ `godot_voxel` and Jolt absorb the CPU-heavy meshing/physics workload. (C++ GDExtension escape hatch reserved strictly if profiling reveals a GDScript bottleneck.) |
+| **Networking** | **Offline Single-Player** | Zero networked voxel-sync tax; terrain mutations still flow through a deterministic command queue for budgeting, testing, and replayability. |
+| **Target Baseline** | **PC Desktop — 60+ FPS (p99 frame time ≤ 16.6 ms)** | Validated explicitly on a **heavily cratered 60-minute endgame planet**, not merely a pristine sphere. |
 
 ---
 
-## 2. High-Level System Architecture *(Provisional)*
+## 2. Baseline Proposal Critique & Mitigations
+
+| Engineering Risk | Why Naive Implementations Fail | Locked Mitigation in Sorcerous |
+| :--- | :--- | :--- |
+| **Per-Frame Beam Carving** | Calling `VoxelTool` every frame triggers continuous Transvoxel remeshing and physics trimesh re-cooking across chunks. | Decouple instant visual scorch/VFX from terrain geometry; throttle beam edits to **10–15 Hz** (or distance-stepped capsules) via **`SDFTerrainMutationQueue`** with a per-frame edit budget. |
+| **Floating Surface Props** | Procedural trees/ruins remain hovering after the crust beneath them is carved away. | Index all static props in a **Spatial Surface-Prop Registry**; any `SUBTRACT` edit queries the blast volume and detaches affected props into pooled dynamic `RigidBody3D`s or GPU debris. |
+| **Tiny Floating Voxel Scraps** | Arbitrary SDF carving leaves noisy 1-voxel specks; full-planet 3D flood-fills kill FPS. | Run a **bounded local pruning pass** strictly inside `(blast_radius + margin)` on major carves: erase tiny slivers into debris, preserve large severed slabs as DBZ floating rock islands. |
+| **North/South Pole Gimbal Flip** | `Basis.looking_at()` against a fixed world axis snaps violently when crossing planetary poles in First-Person. | **Incremental Quaternion Parallel Transport** smoothly aligns local `up` to `pos.normalized()` via shortest-arc rotation; horizon-aligned flight avoids involuntary roll sickness. |
+| **Flat NavMesh Failure** | Godot `NavigationServer3D` assumes flat Y-up planes and cannot cheaply rebake on a cratered sphere. | Grounded minions use **spherical tangent steering** + multi-ray obstacle/crater feelers; flying enemies & Boss use 3D volumetric shell steering; far-side camps hibernate. |
+| **Infinite Void Soft-Lock** | Destroying the center `(0,0,0)` drops actors into radial-gravity NaN singularities. | **`PlanetaryCoreSystem`** clamps voxel subtraction at `core_radius`; fracturing Nucleus stays physically solid during the Namek Meltdown countdown until `t = 0` scripted detonation. |
+| **Modular Spell Lag Bombs** | Chaining `Split × Trigger-on-Impact × Amplify` causes exponential entity/voxel explosion. | **Spell Compiler** enforces hard caps on trigger recursion depth (max 2–3), active projectiles per cast, and per-frame SDF edits—converting excess power into larger single-brush radius/damage. |
+| **60-Minute Memory Degradation** | Hundreds of craters and thousands of blasts leak rigidbodies, decals, or VFX nodes over an hour. | Strict fixed-size object pools for `RigidBody3D` boulders/props, projectiles, ritual sigils, and VFX; zero unbounded node spawning. |
+
+---
+
+## 3. High-Level System Architecture
 
 ```mermaid
 flowchart TD
-    subgraph Simulation ["Core Simulation"]
-        GameLoop["Run Director & Escalation Manager"]
-        SpellComp["Spell Compiler & Active Spell Runtime"]
-        ClashBus["Spell-vs-Spell Clash & Deflection Bus"]
-        CharCtrl["Spherical Character Controller + Capabilities"]
-        AISys["Spherical Minion & Boss AI"]
+    subgraph CoreSim ["Core Simulation (Strictly-Typed GDScript)"]
+        RunDir["RunDirector & Seal Progression"]
+        SpellComp["Spellbook & SpellCompiler (Resource Chains)"]
+        SpellRT["Active Spell Runtime & Capability/Buff Bus"]
+        ClashBus["SpellInteractionBus (Beam Struggles, Domes, Deflections)"]
+        FPChar["First-Person Spherical Controller + Viewmodel"]
+        SphAI["Spherical Minion & Final Boss AI (w/ Far-Side Hibernation)"]
     end
 
-    subgraph World ["Planet & Terrain Mutation Layer"]
-        VoxelWorld["godot_voxel (VoxelLodTerrain / VoxelTerrain)"]
-        EditQueue["Throttled SDF Terrain Mutation Queue (SUBTRACT / ADD / SMOOTH)"]
+    subgraph PlanetLayer ["Planet & Voxel Layer (C++ godot_voxel + Jolt)"]
+        VoxelGen["Seeded VoxelGeneratorGraph (Sphere + Noise Relief)"]
+        VoxelWorld["VoxelLodTerrain (Transvoxel, 2-3 LODs)"]
+        MutQueue["SDFTerrainMutationQueue (SUBTRACT / ADD / SMOOTH + Budget)"]
+        ScrapPrune["Bounded Local Floating-Scrap Pruner"]
         PropReg["Spatial Surface-Prop Registry"]
-        Layers["Analytical Concentric Layers (Crust / Mantle / Nucleus)"]
-        GravityField["Spherical Gravity Field"]
+        CoreSys["PlanetaryCoreSystem & MeltdownDirector"]
+        Populator["Fibonacci-Sphere PlanetPopulator"]
     end
 
-    subgraph Presentation ["VFX, Debris & Shaders"]
-        DebrisPool["Pooled RigidBody3D Boulders & Detached Props"]
-        GpuChunks["GPUParticles3D Rock & Dust"]
-        TerrainShader["Triplanar Strata + Scorch/Lava Shader"]
-        AtmoShell["Atmosphere Scattering & Cloud Shell"]
-        PostFX["Shockwave, Impact Frames & Camera Shake"]
+    subgraph Presentation ["Dark Anime Rendering & Pooled VFX (Forward+)"]
+        DebrisPool["Fixed-Size Pools (RigidBody3D Boulders, Projectiles, Sigils)"]
+        GpuChunks["GPUParticles3D Rock Chunks, Embers & Dust"]
+        StrataShader["Triplanar Dark-Anime Toon + Radial Strata/Scorch Shader"]
+        AtmoShell["Rayleigh-Style Brooding Atmosphere + Meltdown Storm Override"]
+        PostFX["Screen-Space Ink Outlines, HDR Bloom, Impact Frames & Shockwaves"]
     end
 
-    SpellComp --> ClashBus
-    SpellComp --> EditQueue
-    ClashBus --> EditQueue
-    EditQueue --> Layers
-    EditQueue --> VoxelWorld
-    EditQueue --> PropReg
+    VoxelGen --> VoxelWorld
+    VoxelWorld --> Populator
+    Populator --> PropReg
+    Populator --> SphAI
+
+    SpellComp --> SpellRT
+    SpellRT --> ClashBus
+    SpellRT --> MutQueue
+    ClashBus --> MutQueue
+    ClashBus --> PostFX
+
+    MutQueue --> CoreSys
+    MutQueue --> VoxelWorld
+    MutQueue --> ScrapPrune
+    MutQueue --> PropReg
+    CoreSys --> AtmoShell
+    CoreSys --> PostFX
+
     PropReg --> DebrisPool
-    SpellComp --> DebrisPool
-    SpellComp --> GpuChunks
-    SpellComp --> PostFX
-    VoxelWorld --> TerrainShader
-    GravityField --> CharCtrl
-    GravityField --> AISys
-    GravityField --> DebrisPool
+    ScrapPrune --> DebrisPool
+    SpellRT --> DebrisPool
+    SpellRT --> GpuChunks
+    VoxelWorld --> StrataShader
 ```
 
 ---
 
-## 3. Open Architectural Decisions
+## 4. Proposed Repository & Scene Layout
 
-- [ ] **Target Platform & Performance Budget**: PC (mid/high-end), Steam Deck, consoles? Target FPS?
-- [x] **Networking Model**: Offline single-player (no real-time multiplayer voxel sync overhead; terrain mutations still routed through a clean command bus for determinism/testing/replay).
-- [ ] **Godot Version & `godot_voxel` Packaging**: Godot 4.4+ with Jolt; Custom Module build vs. GDExtension?
-- [ ] **Terrain Node & LOD Strategy**: Compact `VoxelLodTerrain` (2–3 LODs) vs. uniform `VoxelTerrain` given ~100–200m planet radius.
-- [x] **Voxel Edit Operations**: Full **`SUBTRACT` + `ADD` + `SMOOTH`** support (required to enable both DBZ crater/trench destruction and tactical terrain manipulation/fortification).
-- [ ] **Scripting Language Split**: Pure GDScript vs. C# vs. C++ GDExtension for hot paths.
+```text
+sorcerous/
+├── project.godot                  # Godot 4.4+, Forward+, Jolt Physics
+├── docs/ (or root *.md)           # game-design.md, architecture.md, implementation-plan.md
+├── scenes/
+│   ├── main/                      # Main menu, Run bootstrapper, Sandbox bootstrapper
+│   ├── planet/                    # PlanetRoot, VoxelLodTerrain, CoreSphere, AtmosphereShell
+│   ├── player/                    # FirstPersonSorcerer, ViewmodelRig, SpellbookUI
+│   ├── spells/                    # Base pooled scenes (Orb, Beam, Dome, RitualSigil, ClashNode)
+│   ├── enemies/                   # GroundMinion, FlyingScout, SealGuardian, FinalBoss
+│   └── benchmarks/                # Automated heavy-crater stress test & endurance scenes
+├── scripts/
+│   ├── planet/                    # PlanetGenerator, SDFTerrainMutationQueue, SurfacePropRegistry,
+│   │                              # FloatingScrapPruner, PlanetaryCoreSystem, MeltdownDirector
+│   ├── player/                    # SphericalController, ParallelTransportCamera, CapabilitySystem
+│   ├── spells/                    # SpellComponent, SpellPage, SpellCompiler, SpellInteractionBus
+│   ├── ai/                        # SphericalTangentSteering, VolumetricFlightAI, CampHibernator
+│   └── pools/                     # GenericNodePool, DebrisPool, ProjectilePool
+├── resources/
+│   ├── spell_components/          # .tres definitions for Forms, Effects, Modifiers, Triggers
+│   ├── planets/                   # Biome palettes, noise graphs, strata hardness profiles
+│   └── enemies/                   # Minion, Guardian, and Final Boss stat/behavior profiles
+└── shaders/
+    ├── voxel_dark_anime_strata.gdshader
+    ├── atmosphere_shell.gdshader
+    ├── core_nucleus_fracture.gdshader
+    └── post_ink_impact_shockwave.gdshader
+```
 
 ---
 
-## 4. Locked Architectural Principles
+## 5. Core Data Contracts (Key Interfaces)
 
-### Principle 1: Single-Player First, Command-Driven Terrain Mutations
-- Single-player scope eliminates networked voxel-sync complexity and allows cinematic hit-stop, dynamic time-dilation, and high-density local destruction.
-- All terrain changes pass through a unified **SDF Terrain Mutation Queue** (`{shape, op: SUBTRACT|ADD|SMOOTH, transform, radius, power, material_tag}`) to enforce per-frame remesh budgets, support undo/replay, and keep spell logic decoupled from `VoxelTool`.
+### `SDFMutationCommand` (Terrain Mutation Bus)
+```gdscript
+class_name SDFMutationCommand
+extends RefCounted
 
-### Principle 2: Procedural Small-Planet Geometry (~100–200m Radius)
-- Every run initializes a seeded **`VoxelGeneratorGraph`** (sphere SDF + 3D noise terrain relief + biome/strata parameters) so planets regenerate cleanly per session with minimal memory footprint.
-- Concentric layers (**Crust → Mantle → Nucleus**) are modeled analytically by **radial distance from `(0, 0, 0)` + noise perturbation**, enabling:
-  - Layer-aware **destruction resistance** (power thresholds to pierce Crust vs. Mantle vs. Nucleus).
-  - Seamless **multi-strata rendering** via radial-depth + triplanar shaders without expensive per-voxel storage bloat.
+enum Op { SUBTRACT, ADD, SMOOTH }
+enum Shape { SPHERE, CAPSULE }
 
-### Principle 3: Destructible Surface Props Anchored via Spatial Registry
-- Surface props (trees, pillars, ruins, rocks) are spawned procedurally on crust surface normals after terrain generation and indexed in a lightweight spatial grid/chunk map.
-- Whenever an SDF edit carves a region, nearby props are queried and automatically **detached into pooled dynamic rigidbodies or shattered into GPU debris**, preventing floating props over fresh craters.
+var op: Op
+var shape: Shape
+var start_pos: Vector3
+var end_pos: Vector3          # Used for CAPSULE (beams)
+var radius: float
+var power_tier: int           # 1 = Crust, 2 = Mantle, 3 = Nucleus-cracking
+var material_tag: int         # Scorch / Magma / Raised Arcane Stone
+var prune_scraps: bool = true
+```
 
-### Principle 4: Atmospheric Shell & Altitude Envelope
-- A dedicated concentric **Atmosphere Layer** (volumetric/shader Rayleigh-style sky dome + cloud shell around `(0,0,0)`) visually reinforces planetary curvature from both ground level and high-altitude flight.
+### `CompiledSpell` (Output of `SpellCompiler`)
+```gdscript
+class_name CompiledSpell
+extends RefCounted
 
-### Principle 5: Spherical, Destruction-Resilient Enemy Navigation
-- Standard Godot `NavigationServer3D` navmeshes assume a flat Y-up plane and cannot wrap a sphere or rebake cheaply under continuous cratering.
-- **Solution**: Grounded minions use **spherical tangent steering** (projecting target direction onto the local surface tangent plane perpendicular to radial-up) combined with **multi-ray feelers, crater-edge leaping/climbing, and radial-gravity falling**; higher-tier/flying enemies & the Final Boss use 3D volumetric steering around the planet shell.
+var page_id: StringName
+var delivery_form: int        # SELF, ORB, BEAM, DOME, RITUAL_SIGIL, NOVA, TERRAIN
+var mana_cost: float
+var charge_time: float        # 0 = instant kinetic; >0 = Overcharge or Ritual Channel
+var cooldown: float
+var clash_power: float        # Used by SpellInteractionBus for deflections & Beam Struggles
+var terrain_op: int           # NONE, SUBTRACT, ADD, SMOOTH
+var carve_radius: float
+var power_tier: int
+var capability_grant: StringName  # e.g. &"flight", &"blink", &"aura_shield"
+var nested_trigger: CompiledSpell # Capped at MAX_RECURSION_DEPTH = 2
+```
 
-### Principle 6: 60-Minute Session Stability & Zero-Leak Destruction
-- Because a single planet persists across a **30–60 minute escalating run** accumulating hundreds of craters and sculpted structures, all transient systems obey strict bounded budgets:
-  - Fixed-size recycled pools for `RigidBody3D` debris, spell projectiles, ritual sigils, and scorch/impact VFX.
-  - Surface prop spatial index permanently removes destroyed props.
-  - Stress benchmarks must validate frame times on a **heavily cratered end-game planet**, not just a fresh sphere.
+---
 
-### Principle 7: Modular Spell Compiler & Runtime Safety Guardrails
-- Spells are authored at runtime as ordered chains of `SpellComponent` Godot `Resource`s (`Form`, `Effect`, `Modifier`, `Trigger`).
-- A **Spell Compiler** validates and pre-compiles each Spellbook page into a `CompiledSpell` payload (mana cost, charge/ritual curve, SDF brush parameters, VFX signature, nested trigger payloads) whenever the player edits their book—avoiding per-frame interpretation overhead during combat.
-- **Engine Safety Caps**: To prevent exponential lag bombs (`Split` × `Trigger-on-Impact` × `Amplify`), the runtime enforces hard caps on **trigger recursion depth (e.g., max 2–3)**, **max active projectiles per cast**, and **per-frame SDF voxel edit budget**, converting excess stacked power into larger single-brush radius/damage rather than runaway entity counts.
-- Utility spells (e.g., `Flight`, `Dash`, `Barrier`) interface with the player via a unified **Capability & Status System** on the character controller.
+## 6. Locked Architectural Principles (Summary)
 
-### Principle 8: First-Class Spell-vs-Spell Interaction Bus (Clashes, Wards & Rituals)
-- Active spells (projectiles, beams, defensive domes, channeled rituals) are first-class simulation entities carrying a standardized **Clash Power / Integrity** attribute rather than fire-and-forget hitscans.
-- A centralized **Spell Interaction Bus** resolves:
-  - **Beam Struggles**: Opposing beams spawn a shared clash node driven by sustained mana/power input, emitting shockwaves and carving terrain beneath the clash point.
-  - **Deflections & Defensive Domes**: Wards absorb, drain, shatter, or redirect incoming spells cleanly across both kinetic and tactical builds.
-  - **Terrain-Sculpting Spells**: Ritual/tactical `ADD` and `SMOOTH` operations flow through the same SDF Terrain Mutation Queue as destructive `SUBTRACT` blasts.
+1. **Single-Player First, Command-Driven Terrain Mutations**: Every voxel edit flows through `SDFTerrainMutationQueue` with strict per-frame budgets.
+2. **Procedural Small-Planet Geometry (~100–200m Radius)**: Seeded `VoxelGeneratorGraph` + compact `VoxelLodTerrain` (2–3 LODs) + analytical radial Crust/Mantle/Nucleus strata.
+3. **Destructible Surface Props via Spatial Registry**: Props detach/shatter dynamically when supporting terrain is carved.
+4. **Atmospheric Shell & Altitude Envelope**: Concentric scattering + storm/meltdown override reinforces spherical curvature.
+5. **Spherical, Destruction-Resilient Enemy Navigation**: Tangent-plane steering + ray feelers for grounded minions; 3D volumetric steering for flyers/Boss.
+6. **60-Minute Session Stability & Zero-Leak Pools**: Fixed-size object pools; all perf gates tested on heavily cratered planets.
+7. **Modular Spell Compiler & Safety Guardrails**: Compile Spellbook pages on edit; hard caps on recursion, projectile count, and per-frame SDF edits.
+8. **First-Class Spell-vs-Spell Interaction Bus**: Beams, orbs, domes, and rituals resolve Beam Struggles, deflections, and ward drains cleanly.
+9. **`PlanetaryCoreSystem` & `MeltdownDirector`**: Solid fracturing Nucleus during "Namek Countdown" eliminates zero-radius void soft-locks.
+10. **Bounded Local Floating-Scrap Pruning**: Local post-blast cleanup prunes noisy slivers while preserving dramatic DBZ floating rock slabs.
+11. **Pole-Safe First-Person Spherical Camera & Dedicated Viewmodel Layer**: Parallel-transport quaternion local horizon eliminates pole flips; viewmodel layer prevents crater-wall clipping.
+12. **Fibonacci-Sphere POI Populator & Far-Side AI Hibernation**: Uniform spherical POI distribution with flat AI CPU cost across the globe.
+13. **Dark Anime Rendering Pipeline**: Triplanar stepped cel-shading + radial strata/scorch + screen-space ink outlines + HDR bloom + 2–4 frame monochrome impact frames.
+
+---
+
+## 7. Performance & Memory Budgets (Hard Targets)
+
+- **Frame Rate**: ≥ 60 FPS (`≤ 16.6 ms` frame time, `p99 ≤ 20 ms`) on mid-range desktop GPU/CPU during active Beam Struggle + cratering on a heavily scarred planet.
+- **Voxel Edit Budget**: Max **2–4 budgeted SDF brush commits per frame** (beam carves stepped at 10–15 Hz); local scrap pruning time-sliced (`≤ 1.5 ms/frame`).
+- **Object Pool Caps**: Max **64** active pooled `RigidBody3D` boulders/props, **128** active spell projectiles, **16** persistent ritual sigils/domes; `GPUParticles3D` handles thousands of lightweight rock splinters.
+- **Planet Generation Time**: `< 2.5 seconds` cold generation per new run seed (voxel chunks + POI population + surface prop anchoring).
