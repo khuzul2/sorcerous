@@ -1,0 +1,12 @@
+{
+  "name": "sorcerous-studio",
+  "displayName": "Sorcerous Studio Agents",
+  "version": "1.0.0",
+  "description": "Role-specialized subagents for Sorcerous: Lead Designer/Art Director/Auditor (Carbon High), Reviewer/Tester/Fixer & Concept/3D Pipeline Manager (Neon High), and Godot/Blender Workhorse (Neon Medium).",
+  "repository": "https://github.com/khuzul2/sorcerous",
+  "suggestedPrompts": [
+    "Audit the current phase deliverables against architecture.md and implementation-plan.md exit gates",
+    "Generate and refine a Dark Anime enemy 3D asset through Image Gen -> Tripo3D -> Blender",
+    "Implement and test the next Phase 1 destructible planet subsystem"
+  ]
+}

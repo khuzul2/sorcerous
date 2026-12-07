@@ -1,0 +1,36 @@
+# Godot 4+
+.godot/
+.import/
+export.cfg
+export_presets.cfg
+*.translation
+
+# Builds & Binaries
+build/
+exports/
+bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.pck
+*.apk
+
+# 3D Pipeline Staging & Blender Backups
+assets/staging/
+*.blend1
+*.blend2
+*.blend3
+
+# Python & Tooling Caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# OS & Editor Noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.tmp
+*.log

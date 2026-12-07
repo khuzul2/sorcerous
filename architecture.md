@@ -13,6 +13,7 @@
 | **Scripting** | **Strictly-Typed GDScript** | Maximum iteration speed and native `Resource` ergonomics for the modular Spellbook; C++ `godot_voxel` and Jolt absorb the CPU-heavy meshing/physics workload. (C++ GDExtension escape hatch reserved strictly if profiling reveals a GDScript bottleneck.) |
 | **Networking** | **Offline Single-Player** | Zero networked voxel-sync tax; terrain mutations still flow through a deterministic command queue for budgeting, testing, and replayability. |
 | **Target Baseline** | **PC Desktop — 60+ FPS (p99 frame time ≤ 16.6 ms)** | Validated explicitly on a **heavily cratered 60-minute endgame planet**, not merely a pristine sphere. |
+| **3D Asset Pipeline** | **Track A**: `image-generator` ➔ **Tripo3D MCP** ➔ **Blender 5.3 MCP** (`.glb`)<br>**Track B**: **Blender 5.3 MCP** directly (`.glb`) | Track A accelerates Dark Anime enemies, bosses, viewmodels, and ornate shrines (`delight=true` + Blender rig/NLA refinement); Track B builds crisp low-poly crust debris, world geometry, and UV-scrolled spell VFX meshes directly. |
 
 ---
 
@@ -103,12 +104,14 @@ sorcerous/
 │   ├── enemies/                   # GroundMinion, FlyingScout, SealGuardian, FinalBoss
 │   └── benchmarks/                # Automated heavy-crater stress test & endurance scenes
 ├── scripts/
+│   ├── main/                      # RunDirector, GrimoireDraftSystem, SealRespawnManager
 │   ├── planet/                    # PlanetGenerator, SDFTerrainMutationQueue, SurfacePropRegistry,
-│   │                              # FloatingScrapPruner, PlanetaryCoreSystem, MeltdownDirector
-│   ├── player/                    # SphericalController, ParallelTransportCamera, CapabilitySystem
+│   │                              # FloatingScrapPruner, PlanetaryCoreSystem, MeltdownDirector, ExosphereHazardZone
+│   ├── player/                    # SphericalController, ParallelTransportCamera, CapabilitySystem,
+│   │                              # VitalsAndRallySystem, LoadoutManager (LMB/RMB/MMB + Chapters + Hold-Q Ring)
 │   ├── spells/                    # SpellComponent, SpellPage, SpellCompiler, SpellInteractionBus
 │   ├── ai/                        # SphericalTangentSteering, VolumetricFlightAI, CampHibernator
-│   └── pools/                     # GenericNodePool, DebrisPool, ProjectilePool
+│   └── pools/                     # GenericNodePool, DebrisPool, ProjectilePool, EssenceMotePool
 ├── resources/
 │   ├── spell_components/          # .tres definitions for Forms, Effects, Modifiers, Triggers
 │   ├── planets/                   # Biome palettes, noise graphs, strata hardness profiles
@@ -118,6 +121,20 @@ sorcerous/
     ├── atmosphere_shell.gdshader
     ├── core_nucleus_fracture.gdshader
     └── post_ink_impact_shockwave.gdshader
+```
+
+### 3D Asset & Agent Customization Layout
+```text
+sorcerous/
+├── AGENTS.md                      # Studio model-role matrix & 3D pipeline rules
+├── .agents/
+│   ├── plugins/sorcerous-studio/  # Role subagents (lead-auditor, reviewer-tester, art-3d-manager, workhorse)
+│   └── skills/                    # sorcerous-3d-pipeline & sorcerous-team-orchestration
+└── assets/
+    ├── concepts/                  # Approved Dark Anime concept sheets (Track A inputs)
+    ├── staging/                   # Git-ignored Tripo downloads, preview renders & JSON mesh audits
+    ├── source_blend/              # Non-destructive Blender 5.3 source files (.blend)
+    └── models/                    # Final Godot 4 exports (.glb: 1m units, +Y up / -Z fwd, applied scale)
 ```
 
 ---
@@ -148,16 +165,26 @@ class_name CompiledSpell
 extends RefCounted
 
 var page_id: StringName
-var delivery_form: int        # SELF, ORB, BEAM, DOME, RITUAL_SIGIL, NOVA, TERRAIN
-var mana_cost: float
-var charge_time: float        # 0 = instant kinetic; >0 = Overcharge or Ritual Channel
+var delivery_form: int                  # SELF, ORB, PULSE, TERRAIN_TOUCH, BEAM, DOME, RITUAL_SIGIL, NOVA, ORBITAL_DROP
+var effects: Array[int] = []            # Multi-effect payloads (CARVE, PUSH, WARD, RAISE, FLIGHT, BLINK, SIPHON, SANCTUARY...)
+var base_mana_cost: float               # Tap-to-cast instant cost (or burst mobility cost like Blink)
+var sustained_mana_per_sec: float       # Continuous drain for Flight, sustained Beams, or channeled Wards
+var charge_mana_per_sec: float          # Extra Mana/sec burned while holding to Aura Charge
+var charge_time_to_max: float           # Time to reach full charge ceiling (Ritual Channel uses deliberate windup)
+var max_charge_multiplier: float = 1.6  # Raised further when Overcharge component is slotted
 var cooldown: float
-var clash_power: float        # Used by SpellInteractionBus for deflections & Beam Struggles
-var terrain_op: int           # NONE, SUBTRACT, ADD, SMOOTH
+var clash_power: float                  # Scales w/ Aura Charge; drives deflections & Beam Struggles (+ T-key Surge)
+var terrain_op: int                     # NONE, SUBTRACT, ADD, SMOOTH
 var carve_radius: float
-var power_tier: int
-var capability_grant: StringName  # e.g. &"flight", &"blink", &"aura_shield"
-var nested_trigger: CompiledSpell # Capped at MAX_RECURSION_DEPTH = 2
+var power_tier: int                     # 1 = Crust, 2 = Mantle, 3 = Nucleus-cracking
+var split_count: int = 1                # Multicast cap enforced by SpellCompiler
+var duration: float = 0.0
+var is_piercing: bool = false
+var is_homing: bool = false
+var grants_active_protection: bool = false # Blocks Nucleus Crack one-shot & Near-Space hypoxia/cryo
+var barrier_integrity: float = 0.0
+var capability_grant: StringName        # e.g. &"flight", &"blink", &"ward_protection"
+var nested_trigger: CompiledSpell       # Capped at MAX_RECURSION_DEPTH = 2
 ```
 
 ---
@@ -167,12 +194,12 @@ var nested_trigger: CompiledSpell # Capped at MAX_RECURSION_DEPTH = 2
 1. **Single-Player First, Command-Driven Terrain Mutations**: Every voxel edit flows through `SDFTerrainMutationQueue` with strict per-frame budgets.
 2. **Procedural Small-Planet Geometry (~100–200m Radius)**: Seeded `VoxelGeneratorGraph` + compact `VoxelLodTerrain` (2–3 LODs) + analytical radial Crust/Mantle/Nucleus strata.
 3. **Destructible Surface Props via Spatial Registry**: Props detach/shatter dynamically when supporting terrain is carved.
-4. **Atmospheric Shell & Altitude Envelope**: Concentric scattering + storm/meltdown override reinforces spherical curvature.
+4. **Atmosphere & Near-Space Exosphere Hazard**: Breathable atmosphere (`R_surface..R_atmo`) transitions into Near-Space (`R_atmo..R_max_orbit`) with vacuum audio muffling and rapid Hypoxia + Cryo damage unless `grants_active_protection` is active.
 5. **Spherical, Destruction-Resilient Enemy Navigation**: Tangent-plane steering + ray feelers for grounded minions; 3D volumetric steering for flyers/Boss.
-6. **60-Minute Session Stability & Zero-Leak Pools**: Fixed-size object pools; all perf gates tested on heavily cratered planets.
-7. **Modular Spell Compiler & Safety Guardrails**: Compile Spellbook pages on edit; hard caps on recursion, projectile count, and per-frame SDF edits.
-8. **First-Class Spell-vs-Spell Interaction Bus**: Beams, orbs, domes, and rituals resolve Beam Struggles, deflections, and ward drains cleanly.
-9. **`PlanetaryCoreSystem` & `MeltdownDirector`**: Solid fracturing Nucleus during "Namek Countdown" eliminates zero-radius void soft-locks.
+6. **60-Minute Session Stability & Zero-Leak Pools**: Fixed-size object pools (including `EssenceMotePool`); all perf gates tested on heavily cratered planets.
+7. **Modular Infinite-Reuse Spell Compiler & Safety Guardrails**: Unlocked components act as reusable templates compiled on edit into `CompiledSpell` payloads (`LMB`/`RMB`/`MMB` active triad + 3 Scroll Chapters + `Hold Q` 25% time-dilated Grimoire Ring); hard caps on recursion, projectile count, and per-frame SDF edits.
+8. **First-Class Spell-vs-Spell Interaction Bus**: Universal Tap-vs-Hold Aura Charge scales `clash_power`; opposing beams sustain mana drain and accept `T`-key **Arcane Surge** pulses to shove the clash sphere while carving terrain below.
+9. **`PlanetaryCoreSystem`, Early Crack Cataclysm & Seal Respawns**: Cracking the solid Nucleus fires a lethal one-shot blast (survived only behind active Protection), chain-detonates all uncracked Seals, summons the Final Boss, and starts the "Namek Countdown"—while previously cracked Seal scars persist as limited Respawn Anchors until `t = 0`.
 10. **Bounded Local Floating-Scrap Pruning**: Local post-blast cleanup prunes noisy slivers while preserving dramatic DBZ floating rock slabs.
 11. **Pole-Safe First-Person Spherical Camera & Dedicated Viewmodel Layer**: Parallel-transport quaternion local horizon eliminates pole flips; viewmodel layer prevents crater-wall clipping.
 12. **Fibonacci-Sphere POI Populator & Far-Side AI Hibernation**: Uniform spherical POI distribution with flat AI CPU cost across the globe.

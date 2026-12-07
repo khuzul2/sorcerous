@@ -25,7 +25,7 @@ Build **Sorcerous**—a Godot 4.4+ single-player, first-person, Dark Anime sorce
   - `[NEW]` `scripts/planet/sdf_terrain_mutation_queue.gd`: budgeted command queue supporting `SUBTRACT`, `ADD`, and `SMOOTH` (`SPHERE` & `CAPSULE`), enforcing radial Crust/Mantle hardness tiers and clamping at `core_radius`.
   - `[NEW]` `scripts/planet/surface_prop_registry.gd`: spherical spatial grid anchoring test pillars/trees to crust normals and detaching them into pooled `RigidBody3D`s on blast overlap.
   - `[NEW]` `scripts/planet/floating_scrap_pruner.gd`: time-sliced bounded local check (`blast_radius + margin`) removing tiny floating voxel slivers while preserving large floating rock slabs.
-  - `[NEW]` `scripts/planet/planetary_core_system.gd` & `meltdown_director.gd`: core integrity pool, solid-core clamping, and basic meltdown state trigger.
+  - `[NEW]` `scripts/planet/planetary_core_system.gd` & `meltdown_director.gd`: core integrity pool, solid-core clamping, cataclysmic Nucleus Crack shockwave emitter (lethal one-shot unless target has active Protection), chain detonation signal for uncracked Seals, and Meltdown countdown trigger.
   - `[NEW]` `scenes/benchmarks/crater_stress_test.tscn`: automated test firing 200 blasts + 20 sweeping beam trenches + 30 terrain raises while logging frame time and remesh latency.
 - **Exit Gate**:
   - Cold planet generation `< 2.5s`.
@@ -37,9 +37,10 @@ Build **Sorcerous**—a Godot 4.4+ single-player, first-person, Dark Anime sorce
 **Objective**: Nail pole-safe first-person movement on a small curved sphere—starting grounded and transitioning seamlessly into horizon-aligned 3D crafted Flight without motion sickness.
 
 - **Deliverables**:
-  - `[NEW]` `scripts/player/spherical_controller.gd`: radial gravity (`-pos.normalized() * g`), grounded walking/jumping/crater-clambering, and `CapabilitySystem` hooks (`flight`, `blink`, `aura_charge`).
+  - `[NEW]` `scripts/player/spherical_controller.gd`: radial gravity (`-pos.normalized() * g`), grounded walking/jumping/crater-clambering, `CapabilitySystem` hooks, and Mana-draining mobility (`Flight` = continuous Mana/sec drain; `Blink Dash` = flat per-cast Mana burst) up to hard orbital ceiling `R_max_orbit`.
+  - `[NEW]` `scripts/planet/exosphere_hazard_zone.gd`: radial altitude shell (`R_atmo` to `R_max_orbit`) applying vacuum audio muffling and rapid Hypoxia + Cryo damage unless active Protection is up, plus core/magma contact burn rules.
   - `[NEW]` `scripts/player/parallel_transport_camera.gd`: incremental quaternion parallel transport aligning local `up` smoothly across poles; horizon-aligned 3D flight mode.
-  - `[NEW]` `scenes/player/first_person_sorcerer.tscn`: dedicated non-clipping viewmodel layer with placeholder casting hands + floating Spellbook rig, dynamic FOV kick, and peripheral aura/speedline overlay.
+  - `[NEW]` `scenes/player/first_person_sorcerer.tscn`: dedicated non-clipping viewmodel layer with casting hands + animated 3-Chapter floating Spellbook rig, dynamic FOV kick, and peripheral aura/speedline/frost overlay.
   - `[NEW]` `shaders/atmosphere_shell.gdshader`: brooding concentric sky dome reinforcing horizon curvature from ground level to high-altitude flight.
 - **Exit Gate**:
   - Smoothly walk & fly directly over both `(0, +R, 0)` and `(0, -R, 0)` poles with zero camera snap or gimbal flip.
@@ -51,14 +52,16 @@ Build **Sorcerous**—a Godot 4.4+ single-player, first-person, Dark Anime sorce
 **Objective**: Build the Noita/Ars Nouveau-style Spellbook engine supporting both **Kinetic DBZ** and **Tactical/Ritual** builds, wired directly into terrain mutation, debris pools, and spell-vs-spell clashes.
 
 - **Deliverables**:
-  - `[NEW]` `scripts/spells/spell_component.gd`, `spell_page.gd`, `spell_compiler.gd`: `Resource`-based component system (`Form`, `Effect`, `Modifier`, `Trigger`) compiling Spellbook pages into validated `CompiledSpell` payloads with hard safety caps (max recursion depth = 2, projectile & SDF caps).
-  - `[NEW]` `scenes/player/spellbook_ui.tscn`: fast mid-run drag/click Spellbook editor displaying compiled Mana Cost, Charge/Ritual Time, Power Tier, and Slot Capacity; plus **Sandbox Mode** toggle unlocking all components.
-  - `[NEW]` `scripts/spells/spell_interaction_bus.gd`: resolves **Beam Struggles** (clashing beams spawn a moving clash node carving terrain below), **Defensive Domes**, and **Active Spell Deflections**.
-  - `[NEW]` `scripts/pools/debris_pool.gd` & `projectile_pool.gd`: fixed-size pools (64 `RigidBody3D` boulders, 128 projectiles, 16 domes/sigils) + `GPUParticles3D` rock/ember bursts.
+  - `[NEW]` `scripts/spells/spell_component.gd`, `spell_page.gd`, `spell_compiler.gd`: infinite-reuse `Resource` component templates (`Form`, `Effect`, `Modifier`, `Trigger`) compiling Spellbook spells into `CompiledSpell` payloads with universal **Tap-to-Cast vs. Hold-to-Charge** curves and hard safety caps (max recursion depth = 2, projectile & SDF caps).
+  - `[NEW]` `scripts/player/loadout_manager.gd`, `scenes/player/grimoire_ring_ui.tscn`, & `scenes/player/spellbook_ui.tscn`:
+    - **3 Active Slots**: Left Hand (`LMB`), Right Hand (`RMB`), Central Core (`MMB`).
+    - **Diegetic Grimoire Ring (`Hold Q`)**: 25% tactical time-dilation ring binding any hovered crafted spell directly on `LMB` / `RMB` / `MMB` click, paired with **`Mouse Wheel` 3-Chapter preset flipping** and **`Tab` Spellbook Crafting Workshop** (+ Sandbox toggle).
+  - `[NEW]` `scripts/spells/spell_interaction_bus.gd`: resolves **Beam Struggles** (continuous Mana drain + **`T`-key Arcane Surge** burst pulses shoving the terrain-carving clash node), **Defensive Domes / Ward Shields** (`grants_active_protection`), and **Active Spell Deflections** (with Mana refund).
+  - `[NEW]` `scripts/pools/debris_pool.gd`, `projectile_pool.gd`, & `essence_mote_pool.gd`: fixed-size pools (64 `RigidBody3D` boulders, 128 projectiles, 16 domes/sigils, pooled homing Essence Motes) + `GPUParticles3D` rock/ember bursts.
   - `[NEW]` Initial component library (`resources/spell_components/*.tres`):
-    - *Kinetic*: `Orb`, `Beam`, `Carve Blast`, `Telekinetic Push`, `Deflect`, `Overcharge`, `Aura Charge`.
-    - *Tactical/Ritual*: `Barrier Dome`, `Ritual Sigil`, `Terrain Raise`, `Gravity Well`, `Ritual Channel`, `Trigger-on-Impact`.
-    - *Utility*: `Flight`, `Blink Dash`, `Amplify`, `Split`, `Pierce`, `Homing`, `Efficiency`.
+    - *Kinetic*: `Orb`, `Pulse`, `Beam`, `Carve Blast`, `Telekinetic Push`, `Deflect`, `Overcharge` (raises hold-charge ceiling).
+    - *Tactical/Ritual*: `Barrier Dome`, `Ward Shield`, `Ritual Sigil`, `Orbital Drop`, `Terrain Raise`, `Gravity Well`, `Vital Sanctuary`, `Mana Siphon`, `Ritual Channel`, `Trigger-on-Impact`.
+    - *Utility & Modifiers*: `Flight`, `Blink Dash`, `Magma Melt`, `Amplify`, `Split`, `Pierce`, `Homing`, `Duration`, `Cooldown`, `Efficiency`.
 - **Exit Gate**:
   - Build and cast at least 3 wildly different spells (e.g., *Overcharged Trench Beam*, *Trigger-on-Impact Cluster Meteor*, *Ritual Defensive Dome + Terrain Bastion*, *Sustained Flight*) with zero uncapped lag bombs.
   - Two opposing beams trigger a live playable **Beam Struggle** that carves a trench beneath the clash point.
@@ -76,7 +79,11 @@ Build **Sorcerous**—a Godot 4.4+ single-player, first-person, Dark Anime sorce
     - `flying_scout.tscn` (mid-tier aerial harassment)
     - `seal_guardian.tscn` (elite sorcerer guarding Planetary Seals with wards/blasts)
     - `final_boss.tscn` (multi-phase aerial sorcerer capable of firing planet-carving beams, initiating Beam Struggles, and deliberately targeting the Nucleus in desperation!)
-  - `[NEW]` `scripts/main/run_director.gd`: tracks XP, Spellbook unlocks, Planetary Seal progress, Boss awakening, Meltdown countdown, and Victory/Defeat transitions.
+  - `[NEW]` `scripts/player/vitals_and_rally_system.gd`: Dual-layer vitals (**30% regenerating Aura Buffer** + **70% non-regenerating Life Core**), **3.5s DBZ Counter-Rally** recovery on Charged casts/Deflections/Beam Struggle wins, Essence Mote collection, and Active Protection barrier checks.
+  - `[NEW]` `scripts/main/grimoire_draft_system.gd` & `seal_respawn_manager.gd`:
+    - **Guided 4-Card Level-Up Drafts** (bucketed categories, 2–3 Rerolls, guaranteed Level 4 `Flight` offer, auto Slot-Capacity scaling `3 -> 5 -> 7 -> 9`) + **3-Card Seal Apex Drafts**.
+    - **Limited Cracked-Seal Respawn Anchors** (preserving already-cracked Seal scars when an early Nucleus Crack explodes remaining uncracked Seals; bypassed at `t = 0` Meltdown detonation).
+  - `[NEW]` `scripts/main/run_director.gd`: tracks XP, drafts, Planetary Seal progress, early Nucleus Crack Boss-summon shortcut, Meltdown countdown, and Victory/Defeat transitions.
 - **Exit Gate**:
   - Complete end-to-end playable run from grounded Act I → crafted Flight Act II → Planetary Seal break → Final Boss + Nucleus Meltdown Act III.
   - **Archetype Playtest**: Defeat the Final Boss cleanly using (a) a pure Kinetic DBZ build AND (b) a pure Tactical/Ritual build.
